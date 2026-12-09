@@ -2,14 +2,16 @@
 
 > Fork-specific note. 上游文档描述的是完整产品；本文件只记录本 fork 为股票面板接推荐筛查所加的东西。
 
-## 链路
+## 链路（当前实际运行方式）
 
 ```
-GitHub Actions 01-screening.yml（工作日 16:00 北京时间）
-  → scripts/run_panel_screening.py
-  → reports/screening/panel_recommendations_YYYYMMDD.json（artifact）
-  → Muse 面板定时任务取 artifact → saverecommendations → 推荐页
+工作日约 16:10 北京时间，面板宿主定时任务 gu-piao-mian-ban-screening-feed
+  → scripts/run_panel_screening.py（本地克隆，main 已同步）
+  → reports/screening/panel_recommendations_YYYYMMDD.json
+  → saverecommendations → 推荐页（随后 getrecommendations 核对）
 ```
+
+> 备选链路（待凭证补 scope 后启用）：GitHub Actions `01-screening.yml`（工作日 16:00 北京时间）跑同一 runner，上传同一 JSON 为 artifact，面板定时任务改为拉取 artifact 再喂面板。当前凭证（classic PAT，仅 repo scope）与 Muse GitHub App 均无法创建/修改 `.github/workflows/` 下的文件（API 返回 404/403），所以 `01-screening.yml` 目前只存在于本地克隆，未推上仓库；补一个带 `workflow` scope 的 token 后即可推上去，届时本地定时任务退役。
 
 ## 策略
 
