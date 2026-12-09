@@ -169,7 +169,6 @@ import time
 import uuid
 from datetime import date, datetime, timezone, timedelta
 
-from src.webui_frontend import prepare_webui_frontend_assets
 from src.config import get_config, Config
 from src.logging_config import setup_logging
 from src.brokers.errors import BrokerPortfolioError
@@ -1646,6 +1645,9 @@ def run_full_analysis(
                             route_type="report",
                         )
 
+        except ImportError:
+            # Slim build: src.feishu_doc was removed; skip silently.
+            logger.debug("Feishu doc generation skipped (module removed in slim build)")
         except Exception as e:
             logger.error(f"Failed to generate Feishu doc: {e}")
 
@@ -1798,8 +1800,15 @@ def start_api_server(host: str, port: int, config: Config) -> None:
     # below, tripping the 3.0s timeout and causing a restart loop on slower
     # machines. Importing first keeps the heavy work out of the probe window;
     # genuine import failures still surface immediately to the caller.
-    from api.app import app as fastapi_app
-    from api.middlewares.security_guard import uvicorn_proxy_kwargs
+    # Slim build: api/ was removed, so --serve/--serve-only is unavailable.
+    try:
+        from api.app import app as fastapi_app
+        from api.middlewares.security_guard import uvicorn_proxy_kwargs
+    except ImportError as exc:
+        raise RuntimeError(
+            "FastAPI server is not available in the slim build "
+            "(api/ was removed; use the daily CLI run instead)"
+        ) from exc
 
     uvicorn_kwargs.update(uvicorn_proxy_kwargs())
 
@@ -2276,7 +2285,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         if getattr(args, "portfolio", None):
             runtime_scheduler_args["portfolio"] = args.portfolio
         os.environ[RUNTIME_SCHEDULER_ARGS_ENV] = json.dumps(runtime_scheduler_args)
-        if not prepare_webui_frontend_assets():
+        # Slim build: webui_frontend was removed; import lazily so the daily
+        # CLI run never pays for it. Only the serve path reaches here.
+        try:
+            from src.webui_frontend import prepare_webui_frontend_assets
+
+            assets_ready = prepare_webui_frontend_assets()
+        except ImportError:
+            # Web frontend removed in the slim build; the serve path is
+            # unavailable and start_api_server below reports it.
+            assets_ready = False
+        if not assets_ready:
             logger.warning(
                 "Frontend static assets not ready, continuing to start FastAPI server "
                 "(Web UI may be unavailable)"

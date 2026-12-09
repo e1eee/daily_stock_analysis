@@ -32,13 +32,13 @@
 """
 
 from bot.models import BotMessage, BotResponse, ChatType, WebhookResponse
-from bot.dispatcher import CommandDispatcher, get_dispatcher
 
+# Slim build: the command dispatcher + commands/* were removed (bot only
+# used for notification message models in the daily run). Importing the
+# dispatcher here used to pull in the whole bot tree at startup.
 __all__ = [
     'BotMessage',
     'BotResponse',
     'ChatType',
     'WebhookResponse',
-    'CommandDispatcher',
-    'get_dispatcher',
 ]

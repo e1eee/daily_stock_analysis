@@ -5147,11 +5147,16 @@ class StockAnalysisPipeline:
                         return
 
                 # Issue #455: Markdown 转图片（与 notification.send 逻辑一致）
-                from src.md2img import markdown_to_image
+                # Slim build: src.md2img 已删除；未配置图片渠道时跳过转换。
+                try:
+                    from src.md2img import markdown_to_image
+                except ImportError:  # md2img removed in slim build
+                    markdown_to_image = None
 
                 channels_needing_image = {
                     ch for ch in channels
-                    if ch.value in self.notifier._markdown_to_image_channels
+                    if markdown_to_image is not None
+                    and ch.value in self.notifier._markdown_to_image_channels
                     and ch not in {NotificationChannel.NTFY, NotificationChannel.GOTIFY}
                 }
                 non_wechat_channels_needing_image = {

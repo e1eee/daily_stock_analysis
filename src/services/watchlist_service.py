@@ -9,7 +9,18 @@ from data_provider.base import normalize_stock_code
 from data_provider.us_index_mapping import normalize_us_hyphen_symbol
 from src.services.market_symbol_utils import is_suffix_market_symbol
 from src.services.stock_list_parser import ParseStatus, parse_analysis_target
-from src.services.system_config_service import ConfigConflictError, SystemConfigService
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - type-checking only
+    from src.services.system_config_service import SystemConfigService
+
+try:
+    # Slim build: system_config_service was removed; only the web API used
+    # ConfigConflictError to retry conflicting watchlist writes.
+    from src.services.system_config_service import ConfigConflictError
+except ImportError:  # pragma: no cover - slim build without system config
+    class ConfigConflictError(Exception):
+        """Fallback: no system config service, so no write conflicts arise."""
 
 _EditResult = TypeVar("_EditResult")
 

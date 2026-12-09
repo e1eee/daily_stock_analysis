@@ -3161,12 +3161,17 @@ class NotificationService(
             and ch not in {NotificationChannel.NTFY, NotificationChannel.GOTIFY}
         }
         if channels_needing_image:
-            from src.md2img import markdown_to_image
-            image_bytes = markdown_to_image(
-                content,
-                max_chars=self._markdown_to_image_max_chars,
-                structured_payload=structured_payload,
-            )
+            # Slim build: src.md2img was removed; without it, fall back to text.
+            try:
+                from src.md2img import markdown_to_image
+            except ImportError:  # pragma: no cover - slim build without md2img
+                markdown_to_image = None
+            if markdown_to_image is not None:
+                image_bytes = markdown_to_image(
+                    content,
+                    max_chars=self._markdown_to_image_max_chars,
+                    structured_payload=structured_payload,
+                )
             if image_bytes:
                 logger.info("Markdown converted to image, sending image to %s",
                             [ch.value for ch in channels_needing_image])

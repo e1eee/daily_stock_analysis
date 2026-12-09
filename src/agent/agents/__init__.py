@@ -7,17 +7,10 @@ a focused analysis scope (technical, intelligence, decision, risk).
 """
 
 from src.agent.agents.base_agent import BaseAgent
-from src.agent.agents.technical_agent import TechnicalAgent
-from src.agent.agents.intel_agent import IntelAgent
-from src.agent.agents.decision_agent import DecisionAgent
-from src.agent.agents.risk_agent import RiskAgent
-from src.agent.agents.portfolio_agent import PortfolioAgent
 
+# Slim build: the specialised agents (technical/intel/decision/risk/
+# portfolio) were removed with the multi-agent orchestrator. Only the base
+# agent is needed by the classic analysis pipeline.
 __all__ = [
     "BaseAgent",
-    "TechnicalAgent",
-    "IntelAgent",
-    "DecisionAgent",
-    "RiskAgent",
-    "PortfolioAgent",
 ]

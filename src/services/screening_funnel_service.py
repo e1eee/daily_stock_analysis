@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional
 from src.services.screening.normalize import normalize_analysis_skills
 from src.services.stock_code_utils import is_code_like
 from src.services.stock_list_parser import ParseStatus, parse_analysis_target, split_stock_list
-from src.services.system_config_service import SystemConfigService
 from src.services.watchlist_service import canonicalize_watchlist_code, edit_watchlist, watchlist_match_key
 from src.storage import DatabaseManager
 
@@ -126,6 +125,11 @@ def promote_screening_to_watchlist(
 ) -> Dict[str, Any]:
     """Idempotently append top screening candidates into persisted ``STOCK_LIST``."""
     extracted = extract_screening_candidates(run_id, top_n=top_n, db_manager=db_manager)
+    if config_service is None:
+        # Slim build: system_config_service was removed; import lazily so
+        # this module stays importable (callers must pass a service).
+        from src.services.system_config_service import SystemConfigService
+
     svc = config_service or SystemConfigService()
 
     def append_candidates(codes: list[str]) -> tuple[list[str], list[str]]:
