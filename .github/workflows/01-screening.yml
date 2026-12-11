@@ -5,8 +5,11 @@ on:
   # 收盘分析（15:30）之后、面板推荐刷新之前
   schedule:
     - cron: '0 8 * * 1-5'  # 周一到周五，UTC 08:00 = 北京时间 16:00
+    # 补跑：16:00 没跑出来时 17:00 和 20:00 各补一次（只在今天的文件不存在时才跑）
+    - cron: '0 9 * * 1-5'  # 周一到周五，UTC 09:00 = 北京时间 17:00
+    - cron: '0 12 * * 1-5'  # 周一到周五，UTC 12:00 = 北京时间 20:00
 
-  # 手动触发
+  # 手动触发（手动触发不检查，直接跑）
   workflow_dispatch:
 
 # 并发控制：同一时间只运行一个筛查任务
@@ -34,10 +37,57 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
 
+      # 补跑才查：定时触发时先看今天的结果是不是已经有了，有了就跳过；
+      # 手动触发不检查，直接跑。检查本身出错时按缺失处理，继续跑。
+      - name: 检查今天是否已有筛查结果
+        id: check
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set +e
+          python scripts/screening_today_status.py
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "今天已有筛查结果，跳过本次运行"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            if [ "$status" -ne 1 ]; then
+              echo "状态检查出错（$status），按缺失处理，继续跑"
+            else
+              echo "今天还没有筛查结果，继续跑"
+            fi
+          fi
+
       - name: 运行仓库筛查（均衡多因子，纯因子排序）
+        if: steps.check.outputs.exists != 'true'
         run: |
           mkdir -p reports/screening
           python scripts/run_panel_screening.py --out-dir reports/screening
+
+      # 成绩单存档要进仓库，17:30 的回算任务才读得到；没变化就不提交。
+      # 存档在 gitignored 的 reports/ 下，首次提交要用 -f，之后一直跟踪。
+      - name: 提交成绩单存档（如有变化）
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f reports/screening/archive/recommendations.jsonl ]; then
+            git add -f reports/screening/archive/recommendations.jsonl
+          fi
+          if git diff --cached --quiet; then
+            echo "存档无变化，无需提交"
+          else
+            git commit -m "chore: archive daily screening picks"
+            git push
+          fi
+
+      - name: 准备上传目录（跳过运行时也为空目录）
+        if: always()
+        run: mkdir -p reports/screening
 
       - name: 上传筛查结果
         uses: actions/upload-artifact@v6

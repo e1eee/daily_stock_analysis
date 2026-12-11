@@ -13,6 +13,7 @@ A股自选股智能分析系统 - 核心分析流水线
 
 import logging
 import inspect
+import json
 import math
 import re
 import threading
@@ -932,12 +933,13 @@ class StockAnalysisPipeline:
 
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
+            rule_score_payload: Optional[Dict[str, Any]] = None
             try:
                 from src.services.history_loader import get_frozen_target_date
                 _mkt = get_market_for_stock(normalize_stock_code(code))
                 frozen = get_frozen_target_date()
                 end_date = frozen if frozen else get_market_now(_mkt).date()
-                start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
+                start_date = end_date - timedelta(days=100)  # ~70 trading days: MA60 plus headroom for holidays (rule score needs 61 bars)
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
                     df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
@@ -951,6 +953,32 @@ class StockAnalysisPipeline:
                         f"{log_stock_name}({code}) trend analysis: {trend_result.trend_status.name}, "
                         f"buy_signal={trend_result.buy_signal.name}, score={trend_result.signal_score}"
                     )
+                    # Rule score for the panel grade: same bars as trend
+                    # analysis, fixed formula, no model involved. Hysteresis
+                    # needs the previous grade, which only the close run loads.
+                    try:
+                        from src.services.panel_rule_score import (
+                            compute_rule_score,
+                            grade_for_score,
+                        )
+
+                        rule_score_payload = compute_rule_score(df)
+                        if rule_score_payload is not None:
+                            prev_score, prev_grade = (None, None)
+                            grade_store = getattr(self, "_panel_grade_store", None)
+                            if grade_store is not None:
+                                prev_score, prev_grade = grade_store.previous(code)
+                            grade, changed = grade_for_score(
+                                rule_score_payload["score"], prev_grade, prev_score
+                            )
+                            rule_score_payload["grade"] = grade
+                            rule_score_payload["grade_changed"] = changed
+                            rule_score_payload["prev_grade"] = prev_grade
+                    except Exception as exc:
+                        logger.warning(
+                            "%s(%s) rule score failed: %s", log_stock_name, code, exc
+                        )
+                        rule_score_payload = None
             except Exception as e:
                 logger.warning(f"{log_stock_name}({code}) trend analysis failed: {e}", exc_info=True)
 
@@ -1093,6 +1121,7 @@ class StockAnalysisPipeline:
                 fundamental_context,
                 market_phase_context=market_phase_context_dict,
                 portfolio_context=portfolio_context,
+                rule_score=rule_score_payload,
             )
             enhanced_context["market_phase_context"] = market_phase_context_dict
             self._attach_daily_market_context(
@@ -1219,6 +1248,42 @@ class StockAnalysisPipeline:
                 result.current_price = realtime_data.get('price')
                 result.change_pct = realtime_data.get('change_pct')
 
+                # Attach the rule score (panel grade) computed in Step 3.
+                if rule_score_payload is not None:
+                    from src.services.panel_rule_score import (
+                        confidence as _rule_confidence,
+                    )
+                    from src.services.panel_rule_score import (
+                        plain_grade as _rule_plain_grade,
+                    )
+
+                    result.rule_score = int(rule_score_payload["score"])
+                    result.rule_grade = rule_score_payload.get("grade")
+                    result.rule_score_detail = {
+                        "components": rule_score_payload.get("components"),
+                        "inputs": rule_score_payload.get("inputs"),
+                    }
+                    result.rule_grade_changed = bool(
+                        rule_score_payload.get("grade_changed")
+                    )
+                    sentiment = getattr(result, "sentiment_score", None)
+                    result.model_grade = (
+                        _rule_plain_grade(sentiment)
+                        if isinstance(sentiment, (int, float))
+                        else None
+                    )
+                    dots, note = _rule_confidence(result.rule_grade, result.model_grade)
+                    result.rule_model_confidence = dots
+                    result.rule_model_confidence_note = note
+                    grade_store = getattr(self, "_panel_grade_store", None)
+                    if grade_store is not None and result.rule_grade:
+                        grade_store.set(
+                            code,
+                            result.rule_score,
+                            result.rule_grade,
+                            getattr(self, "_panel_run_date", "") or "",
+                        )
+
             # Step 7.6: chip_structure fallback (Issue #589) and unavailable collapse
             if result:
                 normalize_chip_structure_availability(result, chip_data)
@@ -1344,6 +1409,7 @@ class StockAnalysisPipeline:
         fundamental_context: Optional[Dict[str, Any]] = None,
         market_phase_context: Optional[Dict[str, Any]] = None,
         portfolio_context: Optional[Dict[str, Any]] = None,
+        rule_score: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         增强分析上下文
@@ -1440,6 +1506,11 @@ class StockAnalysisPipeline:
             }
             if getattr(trend_result, 'quant_factors', None):
                 enhanced['trend_analysis']['quant_factors'] = trend_result.quant_factors
+
+        # Rule score for the panel grade (fixed formula; the model must not
+        # re-score it, only write the one-sentence interpretation).
+        if rule_score is not None:
+            enhanced['rule_score'] = rule_score
 
         # Issue #234：盘中分析使用实时 OHLC 与趋势 MA 覆盖 today。
         # 防护条件：trend_result.ma5 > 0 表示 MA 计算已成功且数据量充足。
@@ -4654,6 +4725,32 @@ class StockAnalysisPipeline:
 
         # 冻结本轮运行的统一参考时间，避免跨市场收盘边界时同批股票使用不同目标交易日。
         resume_reference_time = current_time or datetime.now(timezone.utc)
+
+        # Rule grades update only after close: the 15:30 run loads the grade
+        # state and persists it; the 09:00 run leaves it untouched so the
+        # morning supplement cannot move grades.
+        self._panel_grade_store = None
+        self._panel_run_date = None
+        is_close_run = False
+        try:
+            from zoneinfo import ZoneInfo
+
+            beijing_now = resume_reference_time.astimezone(ZoneInfo("Asia/Shanghai"))
+            self._panel_run_date = beijing_now.date().isoformat()
+            is_close_run = beijing_now.hour >= 12
+        except Exception:
+            is_close_run = False
+        if is_close_run and not dry_run:
+            try:
+                from src.services.panel_rule_score import GradeStateStore
+
+                repo_root = Path(__file__).resolve().parents[2]
+                self._panel_grade_store = GradeStateStore(
+                    repo_root / "data" / "panel" / "grade_state.json"
+                )
+            except Exception as exc:
+                logger.warning("panel grade store unavailable: %s", exc)
+                self._panel_grade_store = None
         
         per_stock_timeout = max(
             0,
@@ -4797,6 +4894,14 @@ class StockAnalysisPipeline:
         if results and not dry_run:
             self._save_local_report(results, report_type)
 
+        # Persist the grade state and the panel JSON (close runs only; the
+        # morning run has no grade store, so nothing is written).
+        grade_store = getattr(self, "_panel_grade_store", None)
+        if grade_store is not None:
+            grade_store.save()
+        if results and not dry_run and grade_store is not None:
+            self._write_panel_analysis_json(results, report_type)
+
         # 发送通知（单股推送模式下跳过汇总推送，避免重复）
         if results and send_notification and not dry_run:
             if single_stock_notify:
@@ -4936,6 +5041,72 @@ class StockAnalysisPipeline:
                     notification_run=notification_run,
                 )
                 logger.error(f"[{stock_code}] Single-stock push error: {e}")
+
+    def _write_panel_analysis_json(
+        self,
+        results: List[AnalysisResult],
+        report_type: ReportType,
+    ) -> Optional[str]:
+        """Write the panel analysis JSON (rule grades + model interpretation).
+
+        One file per close run: ``reports/panel_analysis_<date>.json``. The
+        panel reads it for the watchlist grades; it never re-scores. Best
+        effort: a failure here must not fail the run.
+        """
+        try:
+            run_date = getattr(self, "_panel_run_date", None) or date.today().isoformat()
+            stocks = []
+            for result in results:
+                detail = getattr(result, "rule_score_detail", None)
+                if not isinstance(detail, dict):
+                    detail = {}
+                inputs = detail.get("inputs")
+                if not isinstance(inputs, dict):
+                    inputs = {}
+                stocks.append(
+                    {
+                        "code": getattr(result, "code", None),
+                        "name": getattr(result, "name", None),
+                        "sentiment_score": getattr(result, "sentiment_score", None),
+                        "trend_prediction": getattr(result, "trend_prediction", None),
+                        "operation_advice": getattr(result, "operation_advice", None),
+                        "rule_score": getattr(result, "rule_score", None),
+                        "rule_grade": getattr(result, "rule_grade", None),
+                        "rule_grade_changed": bool(
+                            getattr(result, "rule_grade_changed", False)
+                        ),
+                        "rule_score_detail": detail or None,
+                        "model_grade": getattr(result, "model_grade", None),
+                        "rule_model_confidence": getattr(
+                            result, "rule_model_confidence", None
+                        ),
+                        "rule_model_confidence_note": getattr(
+                            result, "rule_model_confidence_note", None
+                        ),
+                        "one_sentence": result.get_core_conclusion(),
+                        "current_price": getattr(result, "current_price", None),
+                        "change_pct": getattr(result, "change_pct", None),
+                        "support": inputs.get("support"),
+                        "resistance": inputs.get("resistance"),
+                    }
+                )
+            payload = {
+                "date": run_date,
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "report_type": report_type.value,
+                "stocks": stocks,
+            }
+            reports_dir = self._report_output_dir()
+            reports_dir.mkdir(parents=True, exist_ok=True)
+            filepath = reports_dir / f"panel_analysis_{run_date}.json"
+            filepath.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            logger.info("Panel analysis JSON saved: %s", filepath)
+            return str(filepath)
+        except Exception as exc:
+            logger.warning("Failed to write panel analysis JSON: %s", exc)
+            return None
 
     def _save_local_report(
         self,

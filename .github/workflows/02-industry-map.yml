@@ -1,0 +1,46 @@
+name: 每月行业对照表更新
+
+on:
+  # 每月 1 日 UTC 00:00 = 北京时间 08:00
+  schedule:
+    - cron: '0 0 1 * *'
+
+  # 手动触发
+  workflow_dispatch:
+
+jobs:
+  update-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 安装依赖
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 更新失败直接报错退出，旧表原样保留（脚本是原子写，失败不覆盖旧文件）
+      - name: 更新行业对照表（申万一级）
+        run: python scripts/update_industry_map.py
+
+      # 对照表在 gitignored 的 data/ 下，首次提交要用 -f，之后一直跟踪。
+      - name: 提交更新（如有变化）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f data/screening/industry_map_sw.csv
+          if git diff --cached --quiet; then
+            echo "行业对照表无变化，无需提交"
+          else
+            git commit -m "chore: monthly industry map update"
+            git push
+          fi

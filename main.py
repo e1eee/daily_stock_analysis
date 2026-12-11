@@ -421,6 +421,12 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
 
     parser.add_argument(
+        '--morning-supplement',
+        action='store_true',
+        help='早盘补充：只补隔夜消息/外盘/公告，不重新分析、不更新等级（09:00 那次用）'
+    )
+
+    parser.add_argument(
         '--stocks',
         type=str,
         help='指定要分析的股票代码，逗号分隔（覆盖配置文件）；支持已登记指数：sh/sz 前缀（如 sh000016）或 .CSI alias（如 000300.CSI、930955.CSI）'
@@ -1305,6 +1311,23 @@ def run_full_analysis(
         market_context_summary = ""
         market_context_full_report = ""
         market_context_generated_during_stock = False
+        # Morning supplement (09:00 run): no re-scoring, no grade changes,
+        # only overnight news / overseas markets / announcements under the
+        # previous close conclusion. Skips stock analysis and market review.
+        if getattr(args, 'morning_supplement', False):
+            from src.services.morning_supplement import run_morning_supplement
+
+            payload = run_morning_supplement(config, list(stock_codes))
+            if payload is None:
+                logger.error("Morning supplement failed, nothing produced.")
+                return _return_with_auto_backtest(False)
+            logger.info(
+                "Morning supplement done: base_date=%s, stocks=%d",
+                payload.get("base_date"),
+                len(payload.get("stocks") or []),
+            )
+            return _return_with_auto_backtest(True)
+
         pipeline = StockAnalysisPipeline(
             config=config,
             max_workers=args.workers,

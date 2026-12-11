@@ -2228,6 +2228,15 @@ class AnalysisResult:
     # ========== 模型标记（Issue #528）==========
     model_used: Optional[str] = None  # 分析使用的 LLM 模型（完整名，如 gemini/gemini-4-hydrogen）
 
+    # ========== 规则分（面板等级用；固定公式算出，模型不参与打分）==========
+    rule_score: Optional[int] = None  # 规则分 0-100（均线/位置/量能/动量/稳定）
+    rule_grade: Optional[str] = None  # 规则等级：偏强/观望/偏弱（含 3 分缓冲）
+    rule_score_detail: Optional[Dict[str, Any]] = None  # 分项分与输入值
+    rule_grade_changed: bool = False  # 本次等级是否因越线 3 分以上而变化
+    model_grade: Optional[str] = None  # 模型自己的等级（由 sentiment_score 按同口径换算）
+    rule_model_confidence: Optional[str] = None  # ●●●/●●○/●○○
+    rule_model_confidence_note: Optional[str] = None  # 可信度说明（如“模型和规则有分歧”）
+
     # ========== 历史对比（Report Engine P0）==========
     query_id: Optional[str] = None  # 本次分析 query_id，用于历史对比时排除本次记录
 
@@ -2276,6 +2285,13 @@ class AnalysisResult:
             'current_price': self.current_price,
             'change_pct': self.change_pct,
             'model_used': self.model_used,
+            'rule_score': self.rule_score,
+            'rule_grade': self.rule_grade,
+            'rule_score_detail': self.rule_score_detail,
+            'rule_grade_changed': self.rule_grade_changed,
+            'model_grade': self.model_grade,
+            'rule_model_confidence': self.rule_model_confidence,
+            'rule_model_confidence_note': self.rule_model_confidence_note,
             'market_structure_context': self.market_structure_context,
         }
 
@@ -2384,6 +2400,21 @@ def populate_decision_action_fields(
     return result
 
 
+RULE_SCORE_PROMPT_ZH = """## 规则分（面板等级）
+
+- 本次分析的上下文里已经给出规则算出的 `rule_score`（0-100）和 `rule_grade`（偏强/观望/偏弱）：规则分由均线、离支撑/压力的距离、量能、近期涨跌等固定公式算出，同样数据永远同样分数。面板上显示的等级就是它，你不要重新打分，也不要试图修正它。
+- 你的任务是写一句话解读（`dashboard.core_conclusion.one_sentence`），并给出你自己的判断：`sentiment_score` 仍按上面的口径打分，它会换算成你自己的等级；如果你的判断和规则等级不一致，在一句话解读或 `guardrail_reason` 里直接说明分歧点（例如“规则偏弱，但公告利好未进分数”）。
+- 新闻、公告、资金流等规则分抓不到的信息，体现在你的一句话解读和置信度里，不进规则分。
+"""
+
+RULE_SCORE_PROMPT_EN = """## Rule score (panel grade)
+
+- The context already contains a rule-computed `rule_score` (0-100) and `rule_grade` (strong/watch/weak), calculated by a fixed formula from moving averages, distance to support/resistance, volume and recent returns. The same data always gives the same score. The panel displays this grade; do not re-score it and do not try to correct it.
+- Your job is to write the one-sentence interpretation (`dashboard.core_conclusion.one_sentence`) and give your own judgement via `sentiment_score` (same scale as above; it maps to your own grade). If your judgement disagrees with the rule grade, say so directly in the one-sentence interpretation or in `guardrail_reason`.
+- News, announcements and money-flow information that the rule score cannot see belongs in your one-sentence interpretation and confidence level, not in the rule score.
+"""
+
+
 class GeminiAnalyzer:
     """
     Gemini AI 分析器
@@ -2412,6 +2443,8 @@ class GeminiAnalyzer:
 """ + CORE_TRADING_SKILL_POLICY_ZH + """
 
 """ + CANONICAL_DECISION_SCALE_PROMPT_ZH + """
+
+""" + RULE_SCORE_PROMPT_ZH + """
 
 ## 输出格式：决策仪表盘 JSON
 
@@ -2600,6 +2633,8 @@ class GeminiAnalyzer:
 {skills_section}
 
 """ + CANONICAL_DECISION_SCALE_PROMPT_ZH + """
+
+""" + RULE_SCORE_PROMPT_ZH + """
 
 ## 输出格式：决策仪表盘 JSON
 
@@ -2922,6 +2957,8 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 
 """ + CANONICAL_DECISION_SCALE_PROMPT_EN + """
 
+""" + RULE_SCORE_PROMPT_EN + """
+
 """ + _DASHBOARD_JSON_HEAD_EN + """                "ideal_buy": "Ideal buy point: XX (near MA5)",
                 "secondary_buy": "Secondary buy point: XX (near MA10)",
                 "stop_loss": "Stop-loss: XX (break below MA20 or X%)",
@@ -2984,6 +3021,8 @@ Output strictly in the following JSON format. This is a complete Decision Dashbo
 {skills_section}
 
 """ + CANONICAL_DECISION_SCALE_PROMPT_EN + """
+
+""" + RULE_SCORE_PROMPT_EN + """
 
 """ + _DASHBOARD_JSON_HEAD_EN + """                "ideal_buy": "Ideal entry: XX (main skill trigger conditions met)",
                 "secondary_buy": "Secondary entry: XX (more conservative or after confirmation)",
